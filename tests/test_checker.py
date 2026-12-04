@@ -1,6 +1,7 @@
 import asyncio
 from collections import Counter
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -9,6 +10,37 @@ from linkchecker_py.cache import ResultCache
 from linkchecker_py.checker import CheckOptions, LinkChecker
 from linkchecker_py.models import LinkResult, LinkStatus
 from linkchecker_py.robots import RobotsCache
+
+
+@pytest.mark.asyncio
+async def test_retry_after_is_honored_without_real_network_or_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    responses = iter(
+        [
+            httpx.Response(503, headers={"Retry-After": "2"}),
+            httpx.Response(200, text="<h1 id='setup'>Setup</h1>"),
+        ]
+    )
+    requests: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        return next(responses)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        checker = LinkChecker(CheckOptions(retries=1, respect_robots=False), client)
+        try:
+            result = await checker.check_url("https://example.test/guide#setup")
+        finally:
+            await checker.aclose()
+        assert not client.is_closed
+
+    assert result.status is LinkStatus.OK
+    assert requests == ["https://example.test/guide"] * 2
+    sleep.assert_awaited_once_with(2.0)
 
 
 @pytest.mark.asyncio

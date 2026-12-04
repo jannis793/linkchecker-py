@@ -4,8 +4,6 @@ import asyncio
 import fnmatch
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import unquote, urldefrag, urljoin, urlparse, urlsplit
 
@@ -14,11 +12,9 @@ import httpx
 from linkchecker_py._version import __version__
 from linkchecker_py.cache import ResultCache
 from linkchecker_py.extractors import extract_links_from_file, extract_links_from_text
+from linkchecker_py.http_requester import HttpRequester
 from linkchecker_py.models import Link, LinkResult, LinkStatus
 from linkchecker_py.robots import RobotsCache
-
-TRANSIENT_STATUS_CODES = frozenset({429, 502, 503, 504})
-
 
 @dataclass
 class CheckOptions:
@@ -52,11 +48,9 @@ class LinkChecker:
             follow_redirects=True,
             headers={"User-Agent": options.user_agent},
         )
-        self._semaphore = asyncio.Semaphore(options.concurrency)
+        self._http = HttpRequester(self.client, options)
         self._cache = ResultCache(ttl_seconds=options.cache_ttl) if options.cache else None
         self._robots = RobotsCache(options.user_agent)
-        self._pace_locks: dict[str, asyncio.Lock] = {}
-        self._last_requests: dict[str, float] = {}
         self._resource_tasks: dict[str, asyncio.Task[RemoteResource]] = {}
         self._resource_lock = asyncio.Lock()
         self._result_tasks: dict[tuple[str, str | None], asyncio.Task[LinkResult]] = {}
@@ -197,33 +191,14 @@ class LinkChecker:
 
     async def _fetch_resource(self, base_url: str) -> RemoteResource:
         if self.options.respect_robots and not await self._robots.can_fetch(
-            self._request, base_url
+            self._http.get, base_url
         ):
             return RemoteResource(blocked_by_robots=True)
         try:
-            response = await self._request(base_url)
+            response = await self._http.get(base_url)
         except httpx.HTTPError as exc:
             return RemoteResource(error=exc)
         return RemoteResource(response=response)
-
-    async def _request(self, url: str) -> httpx.Response:
-        for attempt in range(self.options.retries + 1):
-            try:
-                async with self._semaphore:
-                    await self._pace(url)
-                    response = await self.client.get(url)
-            except httpx.TransportError:
-                if attempt >= self.options.retries:
-                    raise
-                await asyncio.sleep(self._retry_delay(None, attempt))
-                continue
-            if (
-                response.status_code not in TRANSIENT_STATUS_CODES
-                or attempt >= self.options.retries
-            ):
-                return response
-            await asyncio.sleep(self._retry_delay(response, attempt))
-        raise AssertionError("retry loop did not return")
 
     def _check_local(
         self,
@@ -281,38 +256,6 @@ class LinkChecker:
                     **metadata,
                 )
         return LinkResult(url=url, status=LinkStatus.OK, **metadata)
-
-    async def _pace(self, url: str) -> None:
-        if self.options.rate_limit <= 0:
-            return
-        parsed = urlparse(url)
-        host = (parsed.hostname or parsed.netloc).lower()
-        lock = self._pace_locks.setdefault(host, asyncio.Lock())
-        interval = 1 / self.options.rate_limit
-        async with lock:
-            now = asyncio.get_running_loop().time()
-            wait_for = self._last_requests.get(host, 0.0) + interval - now
-            if wait_for > 0:
-                await asyncio.sleep(wait_for)
-            self._last_requests[host] = asyncio.get_running_loop().time()
-
-    def _retry_delay(self, response: httpx.Response | None, attempt: int) -> float:
-        retry_after = response.headers.get("Retry-After") if response is not None else None
-        if retry_after:
-            delay: float | None
-            try:
-                delay = float(retry_after)
-            except ValueError:
-                try:
-                    parsed = parsedate_to_datetime(retry_after)
-                    if parsed.tzinfo is None:
-                        parsed = parsed.replace(tzinfo=timezone.utc)
-                    delay = (parsed - datetime.now(timezone.utc)).total_seconds()
-                except (TypeError, ValueError, OverflowError):
-                    delay = None
-            if delay is not None:
-                return max(0.0, min(delay, self.options.retry_max_delay))
-        return min(self.options.retry_backoff * (2**attempt), self.options.retry_max_delay)
 
     def _is_excluded(self, url: str) -> bool:
         return any(fnmatch.fnmatch(url, pattern) for pattern in self.options.exclude)
