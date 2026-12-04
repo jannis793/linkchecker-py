@@ -186,6 +186,11 @@ linkchecker-py files README.md docs/ --concurrency 4
 
 ## Output and Exit Codes
 
+Report filenames select the output format. Use `.json` for JSON, `.md` or `.markdown`
+for Markdown, or `.sarif` or `.sarif.json` for SARIF. Extensions are case-insensitive.
+For `--report` and project configuration, unsupported extensions produce exit code `2`
+before links are checked.
+
 Terminal output is a Rich table with status, URL, status code, source, line, and message. JSON
 reports contain a summary plus a row per link occurrence:
 
