@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -103,3 +104,23 @@ def summarize(results: list[LinkResult]) -> dict[str, int]:
 
 def _markdown_table_cell(value: str) -> str:
     return value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
+
+
+ReportRenderer = Callable[[list[LinkResult]], str]
+
+_REPORT_RENDERERS: dict[str, ReportRenderer] = {
+    ".sarif.json": render_sarif_report,
+    ".sarif": render_sarif_report,
+    ".markdown": render_markdown_report,
+    ".md": render_markdown_report,
+    ".json": render_json_report,
+}
+
+
+def report_renderer(path: Path) -> ReportRenderer:
+    name = path.name.lower()
+    for extension, render in _REPORT_RENDERERS.items():
+        if name.endswith(extension):
+            return render
+    supported = ", ".join(sorted(_REPORT_RENDERERS))
+    raise ValueError(f"unsupported report extension for {path.name!r}. Expected {supported}")

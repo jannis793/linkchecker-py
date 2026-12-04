@@ -6,6 +6,7 @@ The project follows semantic versioning once releases are published.
 
 ## Unreleased
 
+- Reject unsupported report filename extensions instead of writing JSON under an unrecognized extension.
 - Dogfood `linkchecker-py` in CI against this repository's README, docs, and examples.
 - Add 60-second onboarding, clearer examples output, starter issue guidance, maintainer labels, and triage documentation.
 - Reuse crawl responses and deduplicate run-local HTTP requests while preserving source occurrences and fragment validation.

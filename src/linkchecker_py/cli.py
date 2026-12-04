@@ -15,12 +15,7 @@ from linkchecker_py.config import ProjectConfig, load_config
 from linkchecker_py.crawler import crawl
 from linkchecker_py.extractors import extract_links_from_file, iter_supported_files
 from linkchecker_py.models import LinkResult, LinkStatus
-from linkchecker_py.reports import (
-    render_json_report,
-    render_markdown_report,
-    render_sarif_report,
-    summarize,
-)
+from linkchecker_py.reports import report_renderer, summarize
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -317,14 +312,8 @@ def _render_github_annotations(results: list[LinkResult]) -> None:
 def _write_report(path: Path | None, results: list[LinkResult]) -> None:
     if not path:
         return
+    rendered = report_renderer(path)(results)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lower_name = path.name.lower()
-    if path.suffix.lower() in {".md", ".markdown"}:
-        rendered = render_markdown_report(results)
-    elif lower_name.endswith((".sarif", ".sarif.json")):
-        rendered = render_sarif_report(results)
-    else:
-        rendered = render_json_report(results)
     path.write_text(rendered, encoding="utf-8")
 
 
@@ -336,7 +325,13 @@ def _settings(config_path: Path | None, **overrides: object) -> ProjectConfig:
     values = {name: value for name, value in overrides.items() if value is not None}
     if "fail_on" in values and values["fail_on"] not in {"broken", "unknown"}:
         raise typer.BadParameter("must be 'broken' or 'unknown'", param_hint="--fail-on")
-    return replace(settings, **values)
+    settings = replace(settings, **values)
+    if settings.report is not None:
+        try:
+            report_renderer(settings.report)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--report") from exc
+    return settings
 
 
 def _exit_code(results: list[LinkResult], fail_on: str) -> int:

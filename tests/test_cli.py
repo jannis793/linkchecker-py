@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -127,3 +128,52 @@ def test_cli_rejects_invalid_fail_on(tmp_path: Path) -> None:
 
     assert result.exit_code == 2
     assert "must be 'broken' or 'unknown'" in result.output
+
+
+@pytest.mark.parametrize("via_config", [False, True])
+def test_cli_rejects_unknown_report_extension(tmp_path: Path, via_config: bool) -> None:
+    source = tmp_path / "input.md"
+    source.write_text("# Guide", encoding="utf-8")
+    report = tmp_path / "nested" / "report.csv"
+    args = ["files", str(source)]
+    if via_config:
+        config = tmp_path / "pyproject.toml"
+        config.write_text(
+            '[tool.linkchecker-py]\nreport = "nested/report.csv"\n', encoding="utf-8"
+        )
+        args.extend(["--config", str(config)])
+    else:
+        args.extend(["--report", str(report)])
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 2, result.output
+    assert "unsupported report extension" in result.output
+    assert not report.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("report.JSON", "json"),
+        ("report.md", "markdown"),
+        ("report.markdown", "markdown"),
+        ("report.SARIF.JSON", "sarif"),
+        ("report.sarif", "sarif"),
+    ],
+)
+def test_cli_preserves_existing_report_formats(tmp_path: Path, name: str, expected: str) -> None:
+    source = tmp_path / "input.md"
+    source.write_text("[Missing](missing.md)", encoding="utf-8")
+    report = tmp_path / name
+
+    result = CliRunner().invoke(app, ["files", str(source), "--report", str(report)])
+
+    assert result.exit_code == 1, result.output
+    content = report.read_text(encoding="utf-8")
+    if expected == "markdown":
+        assert content.startswith("# Link Check Report")
+    elif expected == "sarif":
+        assert json.loads(content)["version"] == "2.1.0"
+    else:
+        assert json.loads(content)["links"][0]["status"] == "broken"
